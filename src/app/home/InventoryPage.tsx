@@ -1,10 +1,9 @@
 "use client";
-// Inventory: browse stock, set what to buy ("Shopping Need") and build a shopping list
-// from low items. Mirrors the iOS InventoryView.
+// Inventory: browse stock, set what to buy ("Shopping Need") and build a shopping
+// list. Mirrors the iOS InventoryView.
 import React, { useCallback, useEffect, useMemo, useState } from "react";
 import { useRouter } from "next/navigation";
 import {
-  AlertTriangle,
   Check,
   Circle,
   ListChecks,
@@ -55,7 +54,7 @@ import { setNavLock } from "../components/restock/navLock";
 
 type Mode = "browse" | "count" | "plan";
 type Filter =
-  { kind: "all" } | { kind: "low" } | { kind: "category"; name: string };
+  { kind: "all" } | { kind: "category"; name: string };
 
 export default function InventoryPage() {
   const router = useRouter();
@@ -79,7 +78,7 @@ export default function InventoryPage() {
   const [editing, setEditing] = useState<{ item: Item | null } | null>(null);
   const [adjusting, setAdjusting] = useState<Item | null>(null);
   const [confirm, setConfirm] = useState<
-    "discard" | "replace" | "stale" | null
+    "discard" | "replace" | null
   >(null);
   const [saving, setSaving] = useState(false);
 
@@ -104,7 +103,6 @@ export default function InventoryPage() {
     load();
   }, [load]);
 
-  const onList = useMemo(() => new Set(list.map((e) => e.item_id)), [list]);
   // Items already checked off, meaning a trip is under way.
   const picked = list.filter((e) => e.shopped).length;
   const low = useMemo(
@@ -126,7 +124,6 @@ export default function InventoryPage() {
   const visible = useMemo(() => {
     const q = search.trim().toLowerCase();
     return (items ?? []).filter((item) => {
-      if (filter.kind === "low" && needOf(item) === 0) return false;
       if (filter.kind === "category" && categoryOf(item) !== filter.name)
         return false;
       return (
@@ -144,9 +141,14 @@ export default function InventoryPage() {
   );
   const haveOf = (item: Item) => counts[item.id] ?? stockOf(item) ?? 0;
   const minNow = (item: Item) => minimums[item.id] ?? minOf(item);
-  // Untouched rows show what's already on the list, or else Min − Have.
-  const autoBuyOf = (item: Item) =>
-    listAmount.get(item.id) ?? Math.max(0, minNow(item) - haveOf(item));
+  // Untouched rows show Min − Have, or for items already on the list, the list
+  // amount plus however much "Keep at least" went up.
+  const autoBuyOf = (item: Item) => {
+    const listed = listAmount.get(item.id);
+    return listed === undefined
+      ? Math.max(0, minNow(item) - haveOf(item))
+      : listed + Math.max(0, minNow(item) - minOf(item));
+  };
   const buyOf = (item: Item) => buys[item.id] ?? autoBuyOf(item);
   // Each one bought above the auto amount comes off Have, never below 0.
   const leftOf = (item: Item) =>
@@ -211,8 +213,12 @@ export default function InventoryPage() {
     const byId = new Map((items ?? []).map((i) => [i.id, i]));
     const entries = new Map(list.map((e) => [e.item_id, e]));
     const changed = (items ?? []).filter(rowChanged);
-    // Buying more than the minimum raises the minimum to match.
-    const newMin = (item: Item) => Math.max(minNow(item), buyOf(item));
+    // Buying more than the minimum raises the minimum to match, but only for a
+    // Buy changed here, so lowering "Keep at least" on a listed item sticks.
+    const newMin = (item: Item) =>
+      buys[item.id] === undefined
+        ? minNow(item)
+        : Math.max(minNow(item), buyOf(item));
     try {
       await Promise.all([
         ...(items ?? [])
@@ -272,14 +278,6 @@ export default function InventoryPage() {
       toast.error(error);
     }
     await load();
-  };
-
-  // An existing list was built from the old minimum and doesn't update itself.
-  const onItemSaved = async (before: Item | null) => {
-    const next = await load();
-    const after = next?.items.find((i) => i.id === before?.id);
-    if (before && after && minOf(after) !== minOf(before) && next!.list.length > 0)
-      setConfirm("stale");
   };
 
   const createList = async () => {
@@ -377,18 +375,6 @@ export default function InventoryPage() {
             onClick={() => setFilter({ kind: "all" })}
           />
           <StatTile
-            icon={<AlertTriangle className="h-5 w-5" />}
-            value={low.length}
-            label="Running low"
-            tint="#FF9500"
-            active={filter.kind === "low"}
-            onClick={() =>
-              setFilter(
-                filter.kind === "low" ? { kind: "all" } : { kind: "low" },
-              )
-            }
-          />
-          <StatTile
             icon={<ShoppingCart className="h-5 w-5" />}
             value={list.length}
             label="On list"
@@ -429,17 +415,6 @@ export default function InventoryPage() {
             tint="#249E6B"
             active={filter.kind === "all"}
             onClick={() => setFilter({ kind: "all" })}
-          />
-          <Chip
-            label="Low"
-            count={low.length}
-            tint="#FF9500"
-            active={filter.kind === "low"}
-            onClick={() =>
-              setFilter(
-                filter.kind === "low" ? { kind: "all" } : { kind: "low" },
-              )
-            }
           />
           {categories.map((name) => {
             const active = filter.kind === "category" && filter.name === name;
@@ -500,7 +475,7 @@ export default function InventoryPage() {
                     <BrowseRow
                       key={item.id}
                       item={item}
-                      onList={onList.has(item.id)}
+                      listAmount={listAmount.get(item.id)}
                       onOpen={() => setDetail(item)}
                     />
                   ) : mode === "count" ? (
@@ -619,7 +594,7 @@ export default function InventoryPage() {
         item={editing?.item ?? null}
         lookups={lookups}
         onClose={() => setEditing(null)}
-        onSaved={() => onItemSaved(editing?.item ?? null)}
+        onSaved={() => load()}
         onDeleted={() => {
           setDetail(null);
           load();
@@ -661,24 +636,6 @@ export default function InventoryPage() {
         onConfirm={createList}
         onClose={() => setConfirm(null)}
       />
-      <Confirm
-        open={confirm === "stale"}
-        title="Shopping List Is Out of Date"
-        message="The minimum changed, but the shopping list amount didn't. Open Shopping Need to review what to buy."
-        confirmLabel="Open Shopping Need"
-        onConfirm={() => {
-          setDetail(null);
-          setConfirm(null);
-          startCounting();
-        }}
-        onClose={() => setConfirm(null)}
-        showCancel={false}
-        extra={
-          <Btn variant="plain" onClick={() => setConfirm(null)}>
-            Keep Current List
-          </Btn>
-        }
-      />
     </div>
   );
 }
@@ -715,32 +672,27 @@ function Chip({
   );
 }
 
-function StockReadout({ item }: { item: Item }) {
-  // How many to buy is the headline; stock and minimum sit underneath.
-  const stock = stockOf(item);
-  const need = needOf(item);
+function ListReadout({ amount }: { amount?: number }) {
+  // How many are on the shopping list; nothing when the item isn't on it.
+  if (amount === undefined) return null;
   return (
-    <div
-      className="text-right"
-      aria-label={`Need ${need}, ${stock ?? "not counted"} in stock, minimum ${minOf(item)}`}
-    >
-      <div
-        className={`text-xl font-semibold tabular-nums leading-tight ${need > 0 ? "text-low" : "text-gray-300"}`}
-      >
-        {need}
+    <div className="text-right" aria-label={`${amount} on shopping list`}>
+      <div className="text-xl font-semibold tabular-nums leading-tight text-[#5856D6]">
+        {amount}
       </div>
-      <div className="text-[11px] text-gray-500">to buy</div>
+      <div className="text-[11px] text-gray-500">on list</div>
     </div>
   );
 }
 
 function BrowseRow({
   item,
-  onList,
+  listAmount,
   onOpen,
 }: {
   item: Item;
-  onList: boolean;
+  /** Amount on the shopping list, if it's on it. */
+  listAmount?: number;
   onOpen: () => void;
 }) {
   return (
@@ -756,7 +708,7 @@ function BrowseRow({
       <div className="min-w-0 flex-1">
         <div className="truncate font-medium">{item.name}</div>
         <div className="mt-0.5 flex items-center gap-1.5 text-xs text-gray-500">
-          {onList && (
+          {listAmount !== undefined && (
             <ShoppingCart
               className="h-3.5 w-3.5 text-[#5856D6]"
               aria-label="On shopping list"
@@ -767,7 +719,7 @@ function BrowseRow({
           </span>
         </div>
       </div>
-      <StockReadout item={item} />
+      <ListReadout amount={listAmount} />
     </button>
   );
 }

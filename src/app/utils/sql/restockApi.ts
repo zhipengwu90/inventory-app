@@ -79,13 +79,17 @@ const draftRow = (draft: ItemDraft) => ({
   min_amount: draft.min_amount,
 });
 
-export const addItem = async (draft: ItemDraft) => {
-  check(
-    await supabase
-      .from("item_list_v2")
-      .insert({ ...draftRow(draft), store_id: store() }),
-  );
-};
+/** Creates an item and returns its id. */
+export const addItem = async (draft: ItemDraft): Promise<number> =>
+  (
+    check(
+      await supabase
+        .from("item_list_v2")
+        .insert({ ...draftRow(draft), store_id: store() })
+        .select("id")
+        .single(),
+    ) as { id: number }
+  ).id;
 
 export const updateItem = async (id: number, draft: ItemDraft) => {
   check(await supabase.from("item_list_v2").update(draftRow(draft)).eq("id", id));
@@ -120,12 +124,8 @@ export const recordCount = async (
   );
 };
 
-/**
- * Moves an item's stock by `delta` from its latest record, never below 0.
- * Items on the shopping list come off stock; taking them off puts them back.
- */
-export const shiftStock = async (itemId: number, delta: number) => {
-  if (delta === 0) return;
+/** Stock on hand from the item's latest record, or null if never counted. */
+const latestStock = async (itemId: number): Promise<number | null> => {
   const rows = check(
     await supabase
       .from("current_inventory_v2")
@@ -134,7 +134,16 @@ export const shiftStock = async (itemId: number, delta: number) => {
       .order("timestamps", { ascending: false })
       .limit(1),
   ) as InventoryRecord[];
-  const previous = recordTotal(rows[0]);
+  return recordTotal(rows[0]);
+};
+
+/**
+ * Moves an item's stock by `delta` from its latest record, never below 0.
+ * Items on the shopping list come off stock; taking them off puts them back.
+ */
+export const shiftStock = async (itemId: number, delta: number) => {
+  if (delta === 0) return;
+  const previous = await latestStock(itemId);
   const next = Math.max(0, (previous ?? 0) + delta);
   if (next !== (previous ?? 0) || previous === null)
     await recordCount(itemId, next, previous);
@@ -244,6 +253,39 @@ export const addToShoppingList = async (itemId: number, amount: number) => {
       .from("shopping_list_v2")
       .insert({ item_id: itemId, amount: Math.max(amount, 1) }),
   );
+};
+
+/**
+ * Raising "Keep at least" buys the difference: an item already on the list
+ * gets that many more, and one that isn't goes on at Min − Have. Lowering it
+ * leaves the list alone. Returns the new list amount, or null if unchanged.
+ */
+export const applyMinRaise = async (
+  itemId: number,
+  oldMin: number,
+  newMin: number,
+): Promise<number | null> => {
+  if (newMin <= oldMin) return null;
+  const entries = check(
+    await supabase
+      .from("shopping_list_v2")
+      .select("id, amount")
+      .eq("item_id", itemId),
+  ) as { id: number; amount: number }[];
+  const entry = entries[0];
+  if (entry) {
+    const amount = entry.amount + (newMin - oldMin);
+    await setShoppingAmount(entry.id, amount);
+    return amount;
+  }
+  const need = newMin - ((await latestStock(itemId)) ?? 0);
+  if (need <= 0) return null;
+  check(
+    await supabase
+      .from("shopping_list_v2")
+      .insert({ item_id: itemId, amount: need }),
+  );
+  return need;
 };
 
 export const clearShoppingList = async () => {

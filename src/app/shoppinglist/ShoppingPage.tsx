@@ -457,6 +457,11 @@ export default function ShoppingPage() {
         item={detail}
         places={lookups.places}
         onClose={() => setDetail(null)}
+        listAmount={
+          detail
+            ? list?.find((e) => e.item_id === detail.id)?.amount
+            : undefined
+        }
         onEdit={() => setEditing(detail)}
       />
       <ItemEditorSheet
@@ -808,7 +813,7 @@ function AddItemSheet({
                 <div className="min-w-0 flex-1">
                   <div className="truncate">{item.name}</div>
                   <div
-                    className={`text-xs ${needOf(item) > 0 && !already ? "text-low" : "text-gray-500"}`}
+                    className="text-xs text-gray-500"
                   >
                     {already
                       ? "Already on list"
@@ -838,7 +843,14 @@ function AddItemSheet({
         initialName={query}
         lookups={lookups}
         onClose={() => setCreating(false)}
-        onSaved={async (name) => {
+        onSaved={async (name, onList) => {
+          if (onList !== null) {
+            // Its "Keep at least" already put it on the list.
+            await onItemsChanged();
+            onAdded();
+            onClose();
+            return;
+          }
           setPendingName(name);
           await onItemsChanged();
         }}

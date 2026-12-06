@@ -3,7 +3,6 @@
 // (replaces home/components/ItemDetail, AddItem and shoppinglist/parts/AddNewItem).
 import React, { useEffect, useRef, useState } from "react";
 import {
-  AlertTriangle,
   Camera,
   Clock,
   MapPin,
@@ -22,14 +21,15 @@ import {
   Item,
   ItemDraft,
   minOf,
-  needOf,
   recordDate,
   ShoppingPlace,
   stockOf,
 } from "@/app/utils/types";
+import { LIST_CHANGED } from "@/app/components/NavBar";
 import {
   addArea,
   addItem,
+  applyMinRaise,
   deleteItem,
   updateItem,
   uploadImage,
@@ -84,7 +84,6 @@ export function ItemDetailSheet({
   if (!item) return null;
 
   const stock = stockOf(item);
-  const need = needOf(item);
   const lastCounted = item.current_inventory?.[0]
     ? recordDate(item.current_inventory[0])
     : null;
@@ -138,18 +137,17 @@ export function ItemDetailSheet({
           />
         </button>
         <h1 className="text-2xl font-bold">{item.name}</h1>
-        {need > 0 && (
-          <span className="flex items-center gap-1 text-sm font-semibold text-low">
-            <AlertTriangle className="h-4 w-4" /> Running low
-          </span>
-        )}
       </div>
 
       <div className="mt-5 grid grid-cols-3 gap-3">
         {[
-          ["In stock", stock ?? "—", need > 0 ? "text-low" : ""],
+          ["In stock", stock ?? "—", ""],
           ["Minimum", minOf(item), ""],
-          ["To buy", need, need > 0 ? "text-low" : "text-gray-400"],
+          [
+            "On list",
+            listAmount ?? 0,
+            listAmount ? "text-[#5856D6]" : "text-gray-400",
+          ],
         ].map(([label, value, tone]) => (
           <div
             key={label as string}
@@ -306,7 +304,8 @@ export function ItemEditorSheet({
   initialName?: string;
   lookups: Lookups;
   onClose: () => void;
-  onSaved: (name: string) => void;
+  /** `onList` is the item's shopping list amount if saving changed it. */
+  onSaved: (name: string, onList: number | null) => void;
   onDeleted?: () => void;
   onLookupsChanged: () => void;
 }) {
@@ -389,10 +388,23 @@ export function ItemEditorSheet({
       let next = { ...draft, price: Number.isFinite(price) ? price : null };
       if (file)
         next = { ...next, img_url: await uploadImage(file, draft.name) };
+      // A higher "Keep at least" puts the difference on the shopping list;
+      // a new item counts as going up from 0.
+      const id = item ? item.id : await addItem(next);
       if (item) await updateItem(item.id, next);
-      else await addItem(next);
-      toast.success(isNew ? `${next.name.trim()} added` : "Changes saved");
-      onSaved(next.name.trim());
+      // The item is saved at this point, so a list failure only warns.
+      let onList: number | null = null;
+      try {
+        onList = await applyMinRaise(id, item ? minOf(item) : 0, next.min_amount);
+      } catch (error) {
+        toast.error(error);
+      }
+      if (onList !== null) window.dispatchEvent(new Event(LIST_CHANGED));
+      const saved = isNew ? `${next.name.trim()} added` : "Changes saved";
+      toast.success(
+        onList !== null ? `${saved} · ${onList} on shopping list` : saved,
+      );
+      onSaved(next.name.trim(), onList);
       onClose();
     } catch (error) {
       toast.error(error);
@@ -615,7 +627,7 @@ export function ItemEditorSheet({
 
         <Group
           className="mt-5"
-          footer="When stock drops below this number, the item shows as running low."
+          footer="Raising this adds the difference to the shopping list."
         >
           <div className="flex items-center justify-between px-4 py-2">
             <span className="text-[15px]">Keep at least</span>
